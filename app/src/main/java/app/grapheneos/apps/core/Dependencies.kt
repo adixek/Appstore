@@ -11,7 +11,6 @@ import app.grapheneos.apps.ui.ErrorDialog
 import app.grapheneos.apps.util.ActivityUtils
 import app.grapheneos.apps.util.checkMainThread
 import app.grapheneos.apps.util.getSharedLibraries
-import app.grapheneos.apps.util.hasSystemFeature
 import kotlin.jvm.Throws
 
 class Dependency(string: String, repo: Repo) {
@@ -187,10 +186,4 @@ fun showMissingDependencyUi(err: MissingDependencyError) {
     }
 }
 
-private fun canUseMatchAnyUserForSharedLibs(): Boolean {
-    if (!isPrivilegedInstaller) {
-        return false
-    }
-    val featureName = "grapheneos.priv_installer_can_use_getSharedLibraries_MATCH_ANY_USER"
-    return hasSystemFeature(featureName)
-}
+private fun canUseMatchAnyUserForSharedLibs() = false

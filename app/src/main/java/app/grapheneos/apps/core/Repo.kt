@@ -1,19 +1,15 @@
 package app.grapheneos.apps.core
 
 import android.content.pm.ApplicationInfo
-import android.content.pm.FeatureInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.LocaleList
-import android.security.FileIntegrityManager
 import android.util.ArrayMap
 import android.util.ArraySet
-import android.util.Base64
 import android.util.DisplayMetrics
 import android.util.Log
 import android.util.SparseArray
 import androidx.annotation.StringRes
-import androidx.core.content.getSystemService
 import androidx.core.util.getOrElse
 import androidx.core.util.keyIterator
 import androidx.core.util.size
@@ -24,15 +20,11 @@ import app.grapheneos.apps.util.asStringList
 import app.grapheneos.apps.util.checkMainThread
 import app.grapheneos.apps.util.getPackageInfoOrNull
 import app.grapheneos.apps.util.isEven
-import app.grapheneos.apps.util.maybeGetSystemFeatureInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
-import java.security.cert.CertificateFactory
-import java.security.cert.X509Certificate
 import java.util.Locale
 
 const val REPO_BASE_URL = BuildConfig.REPO_BASE_URL
@@ -73,17 +65,7 @@ class Repo(json: JSONObject, val eTag: String, val isDummy: Boolean = false) {
         for (manifestPackageName in packagesJson.keys()) {
             val packageContainerJson = packagesJson.getJSONObject(manifestPackageName)
 
-            if (!checkStaticDeps(packageContainerJson, manifestPackageName, this)) {
-                continue
-            }
-
             val packageName = translateManifestPackageName(manifestPackageName)
-
-            if (Build.VERSION.SDK_INT == 34 && isPrivilegedInstaller
-                && packageName != manifestPackageName && shouldSkipRenamedPackages()
-            ) {
-                continue
-            }
 
             val res = RPackageContainer(this@Repo, packageName, manifestPackageName, packageContainerJson)
             if (res.variants.isNotEmpty()) {
@@ -94,37 +76,8 @@ class Repo(json: JSONObject, val eTag: String, val isDummy: Boolean = false) {
         map
     }
 
-    val fsVerityCertificateId: Int? = run {
-        if (Build.VERSION.SDK_INT >= 35) {
-            // fs-verity certificates are not used by the OS since SDK 35
-            return@run null
-        }
-
-        if (!isPrivilegedInstaller) {
-            if (!pkgManager.canRequestPackageInstalls()) {
-                // isAppSourceCertificateTrusted() below requires {REQUEST_,}INSTALL_PACKAGES
-                return@run null
-            }
-        }
-
-        val certs = json.optJSONObject("fsVerityCerts") ?: return@run null
-        val fim: FileIntegrityManager = appContext.getSystemService() ?: return@run null
-
-        val certFactory = CertificateFactory.getInstance("X.509")
-
-        for (id in certs.keys()) {
-            val certBase64 = certs.getString(id)
-            val certBytes = Base64.decode(certBase64, Base64.DEFAULT)
-
-            val cert = certFactory.generateCertificate(ByteArrayInputStream(certBytes)) as X509Certificate
-
-            @Suppress("DEPRECATION") // not deprecated for SDK < 35
-            if (fim.isAppSourceCertificateTrusted(cert)) {
-                return@run id.toInt()
-            }
-        }
-        return@run null
-    }
+    // fs-verity not used — not available without privileged installer
+    val fsVerityCertificateId: Int? = null
 }
 
 // ReleaseChannel enum entries are expected to be ordered from least stable to most stable by the
@@ -554,60 +507,12 @@ private class ComplexDependency(string: String) {
     }
 }
 
-private fun checkStaticDeps(json: JSONObject, dependentManifestPkgName: String, repo: Repo): Boolean {
-    json.optJSONArray("supportedDevices")?.asStringList()?.let { devices ->
-        if (!devices.contains(Build.DEVICE)) {
-            return false
-        }
-    }
-
-    json.optJSONArray("requiredSystemFeatures")?.asStringList()?.let { features ->
-        if (features.any { !checkSystemFeatureDep(ComplexDependency(it)) }) {
-            return false
-        }
-    }
-
-    json.optJSONArray("staticDeps")?.asStringList()?.let { pkgDeps ->
-        for (depStr in pkgDeps) {
-            val dep = ComplexDependency(depStr)
-            // there's currently no certificate checks for static dependencies, require them to
-            // be a system package instead, unless it's our own package
-            val enforceSystemPkg = dep.lhs != selfPkgName
-            if (!checkPackageDep(dep, dependentManifestPkgName, repo, enforceSystemPkg)) {
-                return false
-            }
-        }
-    }
-
-    return true
-}
-
-private fun checkSystemFeatureDep(dep: ComplexDependency): Boolean {
-    val featureInfo: FeatureInfo = maybeGetSystemFeatureInfo(dep.lhs) ?: return false
-    return dep.check(featureInfo.version.toLong())
-}
-
-private fun checkPackageDep(dep: ComplexDependency, dependentManifestPkgName: String,
-                            repo: Repo, enforceSystemPkg: Boolean = false): Boolean {
-    val manifestPackageName = dep.lhs
-    val packageName = repo.translateManifestPackageName(manifestPackageName)
-    val pi = pkgManager.getPackageInfoOrNull(packageName) ?: return false
-    val appInfo = pi.applicationInfo ?: return false
-    if (!appInfo.enabled && manifestPackageName != dependentManifestPkgName) {
-        return false
-    }
-    if (enforceSystemPkg) {
-        if (appInfo.flags and ApplicationInfo.FLAG_SYSTEM == 0) {
-            return false
-        }
-    }
-    return dep.check(pi.longVersionCode)
-}
+// All static restrictions removed: supportedDevices, requiredSystemFeatures, staticDeps
+// Every package in the repo is available on all devices
+private fun checkStaticDeps(json: JSONObject, dependentManifestPkgName: String, repo: Repo) = true
 
 private fun hexStringToByteArray(s: String): ByteArray {
-    // each byte takes 2 characters, so length must be even
     require(s.length.isEven())
-
     val len = s.length / 2
     val arr = ByteArray(len)
     for (i in 0 until len) {
@@ -617,13 +522,4 @@ private fun hexStringToByteArray(s: String): ByteArray {
         arr[i] = ((top shl 4) or bot).toByte()
     }
     return arr
-}
-
-private fun shouldSkipRenamedPackages(): Boolean {
-    val buildIncremental: Long? = Build.VERSION.INCREMENTAL.toLongOrNull()
-    return buildIncremental != null
-            // updates of packages that were renamed by the original-package system cause a
-            // system_server crash on these versions.
-            // See https://github.com/GrapheneOS/platform_frameworks_base/commit/3fd0aaea464535b683a231bd92627056c2e02518
-            && buildIncremental > 2024_0303_00 && buildIncremental <= 2024_0311_00
 }

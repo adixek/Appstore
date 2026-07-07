@@ -495,12 +495,8 @@ class InstallTask(
         suspend fun multiInstall(tasks: List<InstallTask>): Deferred<PackageInstallerError?> {
             throwIfAppInstallationNotAllowed()
 
-            val multiInstallAvailable = Build.VERSION.SDK_INT >= 33
-                // confirmation UI for multi package sessions is broken before Android 13, fixed on GrapheneOS 12.1
-                || (isPrivilegedInstaller && Build.VERSION.SDK_INT == 32)
-
-            if (!multiInstallAvailable) {
-                throw UnsupportedOperationException("Multi-package sessions aren't supported properly by Android 12 for unprivileged installers")
+            if (Build.VERSION.SDK_INT < 33) {
+                throw UnsupportedOperationException("Multi-package sessions require Android 13+")
             }
 
             val job = coroutineContext.job
